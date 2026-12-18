@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Shiny Counter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&display=swap" rel="stylesheet">
+<style>
+  :root { --yellow: #FFD400; --black: #000; --s: 1; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body { font-family: 'Lilita One', 'Arial Black', sans-serif; }
+
+  /* ---------- OVERLAY ---------- */
+  #overlay { display: none; align-items: center; gap: calc(18px*var(--s)); padding: calc(20px*var(--s)); }
+  #overlay.on { display: inline-flex; }
+  #overlay.translucent {
+    background: rgba(0,0,0,.45); border-radius: calc(22px*var(--s));
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  .sparkle { font-size: calc(90px*var(--s)); line-height: 1; filter: drop-shadow(0 0 10px rgba(255,212,0,.8)); animation: twinkle 2.4s ease-in-out infinite; }
+  .count {
+    font-size: calc(110px*var(--s)); line-height: 1; color: var(--yellow);
+    -webkit-text-stroke: calc(6px*var(--s)) var(--black); paint-order: stroke fill;
+    text-shadow: 0 calc(6px*var(--s)) 0 rgba(0,0,0,.35);
+  }
+  .label {
+    display: block; font-size: calc(32px*var(--s)); color: #fff; margin-bottom: calc(4px*var(--s));
+    -webkit-text-stroke: calc(4px*var(--s)) var(--black); paint-order: stroke fill;
+  }
+  .pop { animation: pop .45s cubic-bezier(.2,1.6,.4,1); }
+  @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.35); } 100% { transform: scale(1); } }
+  @keyframes twinkle { 0%,100% { transform: rotate(0) scale(1); } 50% { transform: rotate(12deg) scale(1.08); } }
+
+  /* ---------- CONTROLLER (phone) ---------- */
+  #control { display: none; min-height: 100vh; box-sizing: border-box; padding: 24px; background: #111; color: #fff;
+             flex-direction: column; align-items: center; gap: 18px; font-family: system-ui, sans-serif; }
+  #control.on { display: flex; }
+  #control h1 { font-family: 'Lilita One', sans-serif; color: var(--yellow); margin: 0; font-size: 28px; }
+  #c-count { font-family: 'Lilita One', sans-serif; font-size: 120px; color: var(--yellow); line-height: 1; }
+  .row { display: flex; gap: 12px; width: 100%; max-width: 420px; }
+  button { flex: 1; border: 0; border-radius: 18px; font-size: 26px; font-weight: 800; padding: 22px 0; cursor: pointer;
+           -webkit-tap-highlight-color: transparent; }
+  button:active { transform: scale(.96); }
+  .plus { background: var(--yellow); color: #000; font-size: 54px; padding: 40px 0; }
+  .minus { background: #333; color: #fff; }
+  .reset { background: #5a1a1a; color: #fff; font-size: 18px; }
+  .set { background: #333; color: #fff; font-size: 18px; }
+  #status { font-size: 14px; opacity: .7; }
+  input { flex: 2; font-size: 22px; border-radius: 14px; border: 0; padding: 12px; text-align: center; }
+</style>
+</head>
+<body>
+
+<div id="overlay">
+  <div class="sparkle">✨</div>
+  <div>
+    <span class="label" id="label" hidden></span>
+    <div class="count" id="count">0</div>
+  </div>
+</div>
+
+<div id="control">
+  <h1>✨ Shiny Counter</h1>
+  <div id="c-count">0</div>
+  <div class="row"><button class="plus" id="btn-plus">+1</button></div>
+  <div class="row">
+    <button class="minus" id="btn-minus">−1</button>
+    <button class="reset" id="btn-reset">Reset</button>
+  </div>
+  <div class="row">
+    <input id="set-value" type="number" inputmode="numeric" placeholder="Set to…">
+    <button class="set" id="btn-set">Set</button>
+  </div>
+  <div id="status">Connecting…</div>
+</div>
+
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  // Your private channel name. Change it (or use ?room=...) to anything hard to guess.
+  const ROOM = params.get('room') || 'pintotrainer-shiny-7k3q9x2m';
+  const BASE = 'https://ntfy.sh/' + encodeURIComponent(ROOM);
+  const isControl = params.has('control');
+
+  let count = 0;
+  let lastTime = 0;
+
+  // ---------- shared: receive updates ----------
+  function apply(value, time, animate) {
+    if (time && time < lastTime) return;      // ignore out-of-order messages
+    if (time) lastTime = time;
+    const n = parseInt(value, 10);
+    if (Number.isNaN(n)) return;
+    const changed = n !== count;
+    count = n;
+    render(changed && animate);
+  }
+
+  async function loadLatest() {
+    try {
+      const r = await fetch(BASE + '/json?poll=1&since=latest');
+      const lines = (await r.text()).trim().split('\n').filter(Boolean);
+      if (lines.length) {
+        const m = JSON.parse(lines[lines.length - 1]);
+        apply(m.message, m.time, false);
+      }
+    } catch (e) { setStatus('Could not load last value'); }
+  }
+
+  function listen() {
+    const es = new EventSource(BASE + '/sse');
+    es.onopen = () => setStatus('Connected ✓');
+    es.onmessage = (e) => {
+      try { const m = JSON.parse(e.data); if (m.event === 'message') apply(m.message, m.time, true); } catch (_) {}
+    };
+    es.onerror = () => setStatus('Reconnecting…');   // EventSource retries by itself
+  }
+
+  // ---------- overlay ----------
+  function render(animate) {
+    if (isControl) {
+      document.getElementById('c-count').textContent = count;
+      return;
+    }
+    const el = document.getElementById('count');
+    el.textContent = count;
+    if (animate) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+  }
+
+  function setStatus(t) { const s = document.getElementById('status'); if (s) s.textContent = t; }
+
+  // ---------- controller ----------
+  let sendTimer = null;
+  function change(n) {
+    count = Math.max(0, n);
+    lastTime = Math.floor(Date.now() / 1000);
+    render(true);
+    clearTimeout(sendTimer);                   // quick taps are grouped into one update
+    sendTimer = setTimeout(send, 250);
+  }
+  async function send() {
+    setStatus('Sending…');
+    let reason = '';
+    // 1st try: normal POST
+    try {
+      const r = await fetch(BASE, { method: 'POST', body: String(count) });
+      if (r.ok) return sent();
+      reason = 'HTTP ' + r.status + (r.status === 429 ? ' (too many updates, wait a minute)' : '');
+    } catch (e) { reason = 'network: ' + (e && e.message ? e.message : e); }
+    // 2nd try: GET-style publish (works on some networks/browsers that block the POST)
+    try {
+      const r2 = await fetch(BASE + '/publish?message=' + encodeURIComponent(String(count)));
+      if (r2.ok) return sent();
+      reason += ' / HTTP ' + r2.status;
+    } catch (e) { reason += ' / network: ' + (e && e.message ? e.message : e); }
+    setStatus('Failed to send (' + reason + ') — tap again');
+    console.error('[ShinyCounter] send failed:', reason);
+  }
+  function sent() {
+    setStatus('Updated ✓  (' + count + ')');
+    if (navigator.vibrate) navigator.vibrate(30);
+  }
+
+  if (isControl) {
+    document.getElementById('control').classList.add('on');
+    document.getElementById('btn-plus').onclick  = () => change(count + 1);
+    document.getElementById('btn-minus').onclick = () => change(count - 1);
+    document.getElementById('btn-reset').onclick = () => { if (confirm('Reset counter to 0?')) change(0); };
+    document.getElementById('btn-set').onclick = () => {
+      const v = parseInt(document.getElementById('set-value').value, 10);
+      if (!Number.isNaN(v)) change(v);
+    };
+  } else {
+    const ov = document.getElementById('overlay');
+    ov.classList.add('on');
+    if (params.get('bg') === 'translucent') ov.classList.add('translucent');
+    const size = parseFloat(params.get('size'));
+    if (size > 0) document.documentElement.style.setProperty('--s', size);
+    const label = params.get('label');
+    if (label) { const l = document.getElementById('label'); l.textContent = label; l.hidden = false; }
+  }
+
+  loadLatest().then(listen);
+})();
+</script>
+</body>
+</html>
